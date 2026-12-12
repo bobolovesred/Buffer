@@ -29,11 +29,14 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private let footerSeparator = NSBox()
     private let hintsLabel = NSTextField(labelWithString: "")
     private let countLabel = NSTextField(labelWithString: "")
+    private let clearButton = NSButton(title: "Очистить всё", target: nil, action: nil)
     private let footerButton = NSButton(title: "", target: nil, action: nil)
 
     private var filtered: [ClipEntry] = []
     private var query = ""
     private var keyMonitor: Any?
+    private var clearConfirmTimer: Timer?
+    private var isConfirmingClearAll = false
 
     var isVisible: Bool { panel.isVisible }
 
@@ -77,6 +80,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     /// Скрыть по Esc/клику мимо — с возвратом фокуса прошлому приложению.
     func hide() {
         guard panel.isVisible else { return }
+        cancelClearConfirmation()
         removeKeyMonitor()
         panel.orderOut(nil)
         panel.alphaValue = 1
@@ -87,6 +91,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     /// Скрыть перед вставкой — без колбэка, чтобы не перебить адресата.
     func hideWithoutCallback() {
         guard panel.isVisible else { return }
+        cancelClearConfirmation()
         removeKeyMonitor()
         panel.orderOut(nil)
         panel.alphaValue = 1
@@ -216,6 +221,19 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         countLabel.alignment = .right
         countLabel.translatesAutoresizingMaskIntoConstraints = false
 
+        clearButton.isBordered = false
+        clearButton.target = self
+        clearButton.action = #selector(clearAllTapped)
+        clearButton.attributedTitle = NSAttributedString(
+            string: "Очистить всё",
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 11),
+                .foregroundColor: NSColor.secondaryLabelColor,
+            ]
+        )
+        clearButton.toolTip = "Удалить всю историю, включая закреплённые записи"
+        clearButton.translatesAutoresizingMaskIntoConstraints = false
+
         footerButton.isBordered = false
         footerButton.alignment = .left
         footerButton.target = self
@@ -232,6 +250,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         background.addSubview(footerSeparator)
         background.addSubview(hintsLabel)
         background.addSubview(countLabel)
+        background.addSubview(clearButton)
         background.addSubview(footerButton)
 
         NSLayoutConstraint.activate([
@@ -263,11 +282,15 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
             hintsLabel.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -11),
 
             countLabel.centerYAnchor.constraint(equalTo: hintsLabel.centerYAnchor),
-            countLabel.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -14),
+            countLabel.trailingAnchor.constraint(equalTo: clearButton.leadingAnchor, constant: -12),
+
+            clearButton.centerYAnchor.constraint(equalTo: hintsLabel.centerYAnchor),
+            clearButton.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -14),
+            clearButton.heightAnchor.constraint(equalToConstant: 20),
 
             footerButton.centerYAnchor.constraint(equalTo: hintsLabel.centerYAnchor),
             footerButton.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 14),
-            footerButton.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -14),
+            footerButton.trailingAnchor.constraint(lessThanOrEqualTo: clearButton.leadingAnchor, constant: -8),
 
             emptyIcon.centerXAnchor.constraint(equalTo: background.centerXAnchor),
             emptyIcon.centerYAnchor.constraint(equalTo: background.centerYAnchor, constant: -18),
@@ -346,6 +369,9 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         }
 
         countLabel.stringValue = Self.countText(store.entries.count)
+        let historyEmpty = store.entries.isEmpty
+        clearButton.isEnabled = !historyEmpty
+        clearButton.alphaValue = historyEmpty ? 0.45 : 1
 
         if let target, let index = filtered.firstIndex(where: { $0.id == target }) {
             select(row: index)
@@ -390,6 +416,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 
     @objc private func handleClick() {
+        cancelClearConfirmation()
         let row = tableView.clickedRow
         Log.write("mouse click: row=\(row)")
         guard row >= 0 else { return }
@@ -398,6 +425,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 
     private func togglePin(row: Int) {
+        cancelClearConfirmation()
         guard filtered.indices.contains(row) else { return }
         let id = filtered[row].id
         store.togglePin(id)
@@ -405,11 +433,54 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 
     private func delete(row: Int) {
+        cancelClearConfirmation()
         guard filtered.indices.contains(row) else { return }
         let entry = filtered[row]
         Log.write("delete: \(entry.title.prefix(30).debugDescription)")
         store.remove(entry.id)
         applyFilter()
+    }
+
+    /// Двухшаговая очистка вместо модального алерта: панель — nonactivating,
+    /// обычное окно в ней не получает клавиатуру. Первый клик «взводит» кнопку,
+    /// второй — очищает; Esc или повторное открытие панели снимают взвод.
+    private func toggleClearAll() {
+        guard !store.entries.isEmpty else { return }
+        if isConfirmingClearAll {
+            cancelClearConfirmation()
+            Log.write("clear all: \(store.entries.count) записей")
+            store.clear()
+            return
+        }
+
+        isConfirmingClearAll = true
+        clearButton.attributedTitle = NSAttributedString(
+            string: "Точно очистить?",
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 11, weight: .medium),
+                .foregroundColor: NSColor.systemRed,
+            ]
+        )
+        clearButton.toolTip = "Нажми ещё раз, чтобы удалить всю историю"
+        clearConfirmTimer?.invalidate()
+        clearConfirmTimer = Timer.scheduledTimer(withTimeInterval: 4, repeats: false) { [weak self] _ in
+            self?.cancelClearConfirmation()
+        }
+    }
+
+    private func cancelClearConfirmation() {
+        clearConfirmTimer?.invalidate()
+        clearConfirmTimer = nil
+        guard isConfirmingClearAll else { return }
+        isConfirmingClearAll = false
+        clearButton.attributedTitle = NSAttributedString(
+            string: "Очистить всё",
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 11),
+                .foregroundColor: NSColor.secondaryLabelColor,
+            ]
+        )
+        clearButton.toolTip = "Удалить всю историю, включая закреплённые записи"
     }
 
     // MARK: - Контекстное меню
@@ -447,6 +518,10 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         delete(row: sender.tag)
     }
 
+    @objc private func clearAllTapped() {
+        toggleClearAll()
+    }
+
     @objc private func footerTapped() {
         Log.write("footer tapped")
         onFooterAction?()
@@ -469,12 +544,26 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
                     self.togglePin(row: self.tableView.selectedRow)
                     return nil
                 case 51: // Delete
-                    Log.write("key: cmd-delete")
-                    self.delete(row: self.tableView.selectedRow)
+                    if flags.contains(.shift) {
+                        Log.write("key: cmd-shift-delete")
+                        self.toggleClearAll()
+                    } else {
+                        Log.write("key: cmd-delete")
+                        self.delete(row: self.tableView.selectedRow)
+                    }
                     return nil
                 default:
                     break
                 }
+            }
+
+            if self.isConfirmingClearAll {
+                if event.keyCode == 53 { // Escape отменяет очистку, панель не закрываем
+                    Log.write("key: escape (clear cancelled)")
+                    self.cancelClearConfirmation()
+                    return nil
+                }
+                self.cancelClearConfirmation()
             }
 
             switch event.keyCode {
@@ -533,6 +622,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     // MARK: - Поиск
 
     func controlTextDidChange(_ obj: Notification) {
+        cancelClearConfirmation()
         applyFilter()
     }
 
