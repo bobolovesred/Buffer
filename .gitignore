@@ -1,0 +1,14 @@
+.DS_Store
+Buffer.app/
+*.iconset
+
+# генерируется make-icon.sh
+Assets/AppIcon.icns
+
+# исходники альтернативных вариантов и превью
+Assets/icon-gemini.png
+Assets/icon-a.png
+Assets/icon-b.jpg
+Assets/icon-c.jpg
+Assets/glyph-*.png
+Assets/preview.html
