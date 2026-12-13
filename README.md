@@ -24,7 +24,23 @@
 - **Нативный вид** — панель на `NSVisualEffectView`, карточки строк с hover,
   анимация появления, свой монохромный глиф в меню-баре.
 
-## Установка
+## Скачать
+
+Готовая сборка лежит в [Releases](https://github.com/bobolovesred/Buffer/releases/latest).
+Требования: macOS 13+ и Apple Silicon (arm64).
+
+1. Скачай `Buffer-0.2.0.zip`, распакуй и перенеси `Buffer.app` в «Программы».
+2. Первый запуск — правый клик по `Buffer.app` → «Открыть»: приложение подписано,
+   но не нотаризовано, поэтому Gatekeeper попросит подтверждение.
+3. Для автовставки разреши Универсальный доступ (см. ниже).
+
+Если macOS всё равно блокирует приложение:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Buffer.app
+```
+
+## Сборка из исходников
 
 Нужны macOS 13+ и Command Line Tools (для `swiftc`). Xcode не требуется.
 
